@@ -12,12 +12,12 @@ Enterprise-grade Retrieval-Augmented Generation (RAG) API with **guardrails** (P
 ```mermaid
 flowchart LR
   U[Client] -->|/chat| API[FastAPI RAG API]
-  API --> GR[Guardrails\nPII + safety + injection + schema]
-  API --> BUD[Budget Engine\nper-tenant + per-request]
+  API --> GR["Guardrails<br/>PII + safety + injection + schema"]
+  API --> BUD["Budget Engine<br/>per-tenant + per-request"]
   API --> C[(Redis Semantic Cache)]
-  API --> RET[Retrieval\nOpenSearch vector / FAISS fallback]
-  API --> LLM[Bedrock (optional)\nMock by default]
-  BUD -->|usage| DDB[(DynamoDB in AWS)\nSQLite in local]
+  API --> RET["Retrieval<br/>OpenSearch vector / FAISS fallback"]
+  API --> LLM["Bedrock (optional)<br/>Mock by default"]
+  BUD -->|usage| DDB["(DynamoDB in AWS)<br/>SQLite in local"]
   RET --> OS[(OpenSearch)]
 ```
 
