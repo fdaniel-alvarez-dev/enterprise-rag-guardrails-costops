@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {
+      "name": "refund_policy",
+      "tenant_id": "acme",
+      "query": "What is our refund policy?",
+      "expected_doc_ids": ["refund_policy"],
+      "min_precision_at_k": 0.2
+    },
+    {
+      "name": "budget_controls",
+      "tenant_id": "acme",
+      "query": "How do budgets degrade responses?",
+      "expected_doc_ids": ["budget_controls"],
+      "min_precision_at_k": 0.2
+    }
+  ]
+}
+

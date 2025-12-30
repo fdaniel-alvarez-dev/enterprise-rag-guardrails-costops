@@ -1,0 +1,84 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+jobs:
+  test-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: |
+          python -m pip install -U pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check .
+
+      - name: Typecheck (mypy)
+        run: mypy app tests
+
+      - name: Unit tests
+        run: pytest -m "not integration and not e2e"
+
+      - name: Bandit (SAST)
+        run: bandit -q -r app
+
+      - name: pip-audit (deps)
+        run: pip-audit -r requirements.txt
+
+      - name: Build Docker image
+        run: docker build -t rag-api:ci .
+
+      - name: Trivy (container scan)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: rag-api:ci
+          format: table
+          exit-code: "1"
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH"
+
+      - name: Start local stack (docker compose)
+        run: |
+          cp .env.example .env
+          docker compose up -d --build
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:8000/health >/dev/null && break
+            sleep 2
+          done
+          curl -fsS http://localhost:8000/health
+
+      - name: Integration tests
+        env:
+          INTEGRATION_BASE_URL: http://localhost:8000
+        run: pytest -m integration
+
+      - name: E2E tests
+        env:
+          E2E_BASE_URL: http://localhost:8000
+        run: pytest -m e2e
+
+      - name: OWASP ZAP baseline (DAST)
+        run: |
+          docker run --rm --network=host -v ${{ github.workspace }}:/zap/wrk:rw zaproxy/zap-baseline:latest \
+            -t http://localhost:8000 -r zap-report.html
+
+      - name: Upload ZAP report
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-report
+          path: zap-report.html
+
+      - name: Teardown
+        if: always()
+        run: docker compose down -v
+

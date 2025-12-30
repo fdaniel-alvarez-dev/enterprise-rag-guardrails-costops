@@ -1,0 +1,52 @@
+groups:
+  - name: rag-api
+    rules:
+      - alert: RagHighErrorRate
+        expr: sum(rate(rag_api_requests_total{status=~"5.."}[5m])) / sum(rate(rag_api_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "High 5xx error rate for RAG API"
+      - alert: RagHighLatencyP95
+        expr: histogram_quantile(0.95, sum(rate(rag_api_request_latency_seconds_bucket{endpoint="/chat"}[5m])) by (le)) > 2
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "High p95 latency on /chat"
+      - alert: RagBudgetBreaches
+        expr: sum(rate(rag_budget_breaches_total[15m])) > 0
+        for: 5m
+        labels:
+          severity: warn
+        annotations:
+          summary: "Budget breaches detected"
+      - alert: RagSafetyViolations
+        expr: sum(rate(rag_safety_violations_total[15m])) > 0
+        for: 5m
+        labels:
+          severity: warn
+        annotations:
+          summary: "Safety violations detected"
+      - alert: RagSchemaFailures
+        expr: sum(rate(rag_schema_failures_total[15m])) > 0
+        for: 5m
+        labels:
+          severity: warn
+        annotations:
+          summary: "JSONSchema validation failures detected"
+      - alert: RagPromptInjectionDetected
+        expr: sum(rate(rag_injection_detected_total[15m])) > 0
+        for: 5m
+        labels:
+          severity: warn
+        annotations:
+          summary: "Prompt injection detections observed"
+      - alert: RagLowCacheHitRate
+        expr: (sum(rate(rag_cache_hits_total[15m])) / (sum(rate(rag_cache_hits_total[15m])) + sum(rate(rag_cache_misses_total[15m])) + 1e-9)) < 0.2
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "Low semantic cache hit rate"

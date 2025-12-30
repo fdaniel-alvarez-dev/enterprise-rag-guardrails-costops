@@ -1,0 +1,88 @@
+services:
+  api:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - OPENSEARCH_URL=http://opensearch:9200
+      - REDIS_URL=redis://redis:6379/0
+      - APP_ENV=local
+      - LOG_LEVEL=INFO
+      - TENANT_DEFAULT=acme
+      - ADMIN_API_KEY=local-admin
+      - POLICY_VERSION=1
+      - POLICY_STORAGE=sqlite
+      - USAGE_STORAGE=sqlite
+      - SQLITE_PATH=data/local.sqlite3
+      - RETRIEVAL_BACKEND=opensearch
+      - OPENSEARCH_INDEX=docs
+      - OPENSEARCH_AWS_SIGNED=0
+      - EMBED_DIM=384
+      - TOP_K=5
+      - CACHE_TTL_SECONDS=3600
+      - MODEL_PROVIDER=mock
+      - MODEL_ID=mock/enterprise-rag
+      - USE_BEDROCK=0
+      - AWS_REGION=us-east-1
+      - PII_SCRUB_EMAIL=1
+      - PII_SCRUB_PHONE=1
+      - INJECTION_STRICT=1
+      - MAX_PROMPT_CHARS=12000
+      - COST_PER_1K_INPUT_TOKENS_USD=0.001
+      - COST_PER_1K_OUTPUT_TOKENS_USD=0.002
+      - PYTHONPATH=/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+      - opensearch
+    networks:
+      ragnet:
+        aliases: ["api"]
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      ragnet:
+        aliases: ["redis"]
+
+  opensearch:
+    image: opensearchproject/opensearch:2.15.0
+    environment:
+      - discovery.type=single-node
+      - DISABLE_SECURITY_PLUGIN=true
+      - plugins.security.disabled=true
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=LocalOpenSearchAdminPassword1!
+      - OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200 >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks:
+      ragnet:
+        aliases: ["opensearch"]
+
+networks:
+  ragnet:
+    name: enterprise-rag-guardrails-costops-net

@@ -1,0 +1,182 @@
+name: deploy-aws
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Container image tag (default: git SHA)"
+        required: false
+      canary_requests:
+        description: "Number of canary requests"
+        required: false
+        default: "30"
+      canary_max_p95_seconds:
+        description: "Fail deployment if p95 latency exceeds this (seconds)"
+        required: false
+        default: "2.0"
+      canary_max_error_rate:
+        description: "Fail deployment if error rate exceeds this (0-1)"
+        required: false
+        default: "0.05"
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init
+
+      - name: Terraform fmt/validate
+        working-directory: terraform
+        run: |
+          terraform fmt -check -diff
+          terraform validate
+
+      - name: Resolve image tag
+        id: meta
+        run: |
+          IMAGE_TAG="${{ inputs.image_tag }}"
+          if [ -z "$IMAGE_TAG" ]; then IMAGE_TAG="${{ github.sha }}"; fi
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap infra (no ECS yet)
+        working-directory: terraform
+        env:
+          TF_VAR_aws_region: ${{ secrets.AWS_REGION }}
+        run: |
+          terraform apply -auto-approve \
+            -target=module.vpc \
+            -target=module.ecr \
+            -target=module.ddb \
+            -target=module.iam \
+            -target=module.opensearch \
+            -target=module.redis
+
+      - name: Capture previous task definition (if any)
+        id: prev
+        working-directory: terraform
+        run: |
+          set +e
+          CLUSTER=$(terraform output -raw ecs_cluster_name 2>/dev/null)
+          SERVICE=$(terraform output -raw ecs_service_name 2>/dev/null)
+          if [ -n "$CLUSTER" ] && [ -n "$SERVICE" ]; then
+            TD=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --query "services[0].taskDefinition" --output text 2>/dev/null)
+            if [ -n "$TD" ] && [ "$TD" != "None" ]; then
+              echo "task_definition=$TD" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          set -e
+
+      - name: Login to ECR
+        working-directory: terraform
+        run: |
+          ECR_URL=$(terraform output -raw ecr_repository_url)
+          aws ecr get-login-password --region ${{ secrets.AWS_REGION }} | docker login --username AWS --password-stdin ${ECR_URL%/*}
+
+      - name: Build and push image
+        working-directory: terraform
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+        run: |
+          ECR_URL=$(terraform output -raw ecr_repository_url)
+          docker build -t ${ECR_URL}:${IMAGE_TAG} ..
+          docker push ${ECR_URL}:${IMAGE_TAG}
+
+      - name: Terraform plan (full)
+        working-directory: terraform
+        env:
+          TF_VAR_aws_region: ${{ secrets.AWS_REGION }}
+          TF_VAR_admin_api_key: ${{ secrets.ADMIN_API_KEY }}
+          TF_VAR_image_tag: ${{ steps.meta.outputs.image_tag }}
+        run: terraform plan -out=tfplan
+
+      - name: Terraform apply (manual approval via environment)
+        working-directory: terraform
+        run: terraform apply -auto-approve tfplan
+
+      - name: Canary checks (error rate + p95 latency)
+        working-directory: terraform
+        env:
+          CANARY_REQUESTS: ${{ inputs.canary_requests }}
+          CANARY_MAX_P95_SECONDS: ${{ inputs.canary_max_p95_seconds }}
+          CANARY_MAX_ERROR_RATE: ${{ inputs.canary_max_error_rate }}
+          TMPFILE: ${{ runner.temp }}/canary.txt
+        run: |
+          ALB=$(terraform output -raw alb_dns_name)
+          for i in $(seq 1 60); do
+            curl -fsS "http://${ALB}/health" >/dev/null && break
+            sleep 5
+          done
+          echo "Running canary: ${CANARY_REQUESTS} requests"
+          : > "$TMPFILE"
+          for i in $(seq 1 "${CANARY_REQUESTS}"); do
+            curl -sS -o /dev/null -w "%{http_code} %{time_total}\n" \
+              -H "content-type: application/json" \
+              "http://${ALB}/chat" \
+              -d '{"tenant_id":"acme","query":"Summarize our refund policy in one sentence."}' >> "$TMPFILE" || echo "000 999" >> "$TMPFILE"
+          done
+          python - <<'PY'
+          import os, statistics
+
+          canary_max_p95 = float(os.environ["CANARY_MAX_P95_SECONDS"])
+          canary_max_err = float(os.environ["CANARY_MAX_ERROR_RATE"])
+
+          rows = []
+          with open(os.environ["TMPFILE"], "r") as f:
+            for line in f:
+              parts = line.strip().split()
+              if len(parts) != 2:
+                continue
+              code_s, time_s = parts
+              try:
+                code = int(code_s)
+                time = float(time_s)
+              except ValueError:
+                continue
+              rows.append((code, time))
+
+          if not rows:
+            raise SystemExit("No canary samples collected")
+
+          latencies = [t for c, t in rows if 200 <= c < 300]
+          errors = [c for c, _ in rows if not (200 <= c < 300)]
+          total = len(rows)
+          err_rate = len(errors) / total
+          p95 = statistics.quantiles(latencies, n=20)[-1] if len(latencies) >= 20 else (max(latencies) if latencies else float("inf"))
+
+          print(f"canary_total={total} canary_success={len(latencies)} canary_errors={len(errors)} err_rate={err_rate:.3f} p95={p95:.3f}s")
+
+          if err_rate > canary_max_err:
+            raise SystemExit(f"Canary failed: err_rate {err_rate:.3f} > {canary_max_err}")
+          if p95 > canary_max_p95:
+            raise SystemExit(f"Canary failed: p95 {p95:.3f}s > {canary_max_p95}")
+          PY
+
+      - name: Rollback on failure
+        if: failure() && steps.prev.outputs.task_definition != ''
+        working-directory: terraform
+        run: |
+          CLUSTER=$(terraform output -raw ecs_cluster_name)
+          SERVICE=$(terraform output -raw ecs_service_name)
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "${{ steps.prev.outputs.task_definition }}"
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"

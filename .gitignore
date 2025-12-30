@@ -1,0 +1,35 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# Local state
+data/local.sqlite3
+data/faiss_index/
+data/opensearch_snapshot/
+logs/
+
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/crash.log
+terraform/.terraform.lock.hcl
+
+# IDE
+.idea/
+.vscode/
+
+# Agent instructions (do not commit)
+AGENT.md
+AGENTS.md

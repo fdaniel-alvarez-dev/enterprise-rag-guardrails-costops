@@ -1,0 +1,10 @@
+flowchart LR
+  U[Client] -->|/chat| API[FastAPI RAG API]
+  API --> GR[Guardrails]
+  API --> BUD[Budget Engine]
+  API --> C[(Redis Semantic Cache)]
+  API --> RET[Retrieval (OpenSearch/FAISS fallback)]
+  API --> LLM[Bedrock optional / Mock default]
+  BUD --> DDB[(DynamoDB / SQLite)]
+  RET --> OS[(OpenSearch)]
+
